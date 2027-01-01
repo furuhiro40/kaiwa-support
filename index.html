@@ -59,7 +59,25 @@
   #qrHint { margin: 3px 0; font-size: 13px; color: #334155; }
   #roomCode { font-family: monospace; font-size: 19px; letter-spacing: .12em; }
   #roomStatus { margin: 4px 0; text-align: center; font-weight: 650; }
-  #turnLabel { font-weight: 700; }
+  #pairTranscripts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; height: 59vh; min-height: 220px; }
+  .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; border: 1px solid #b6c8da; border-radius: 10px; background: white; }
+  .pane.host { border-color: #b6c8da; }
+  .pane.guest { border-color: #dfb9c5; }
+  .pane-heading { display:flex; align-items:center; justify-content:space-between; flex-shrink:0; gap:6px; padding: 6px 10px; font-weight: 750; font-size: 15px; }
+  .host .pane-heading { background: #dceafa; color:#173b63; }
+  .guest .pane-heading { background: #f8dce5; color:#703047; }
+  .mic-state { font-size: 11px; font-weight: 650; white-space: nowrap; }
+  .mic-state.on { color:#176b3a; }
+  .pane-log { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding: 6px 8px; }
+  .pane-log .entry { margin: 0 0 4px; padding: 4px 6px; line-height:1.45; border-radius: 5px; }
+  .pane-log .placeholder { font-size: 13px; padding: 14px 4px; }
+  .pane-log .interim { font-style: italic; }
+  .pane-title { overflow-wrap:anywhere; }
+  @media (max-width:600px) {
+    #pairTranscripts { flex:1 1 0; height:auto; min-height:190px; grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)); gap:5px; }
+    .pane-heading { padding: 4px 7px; font-size:13px; }
+    .pane-log { padding: 4px 5px; }
+  }
   .entry[data-speaker] { border-bottom: 0; border-radius: 9px; padding: 8px 10px; margin-bottom: 7px; }
   .entry[data-speaker=host] { background: #e8f1fc; color: #142d49; }
   .entry[data-speaker=guest] { background: #fcebed; color: #572938; }
@@ -109,9 +127,6 @@
       <button id="reconnectRoom" class="primary" type="button">再接続</button>
       <button id="forgetPair" type="button">ペアリング解除</button>
     </div>
-    <div id="roomConnected" hidden>
-      <div class="room-row"><span id="myRole"></span><span id="turnLabel"></span><button id="passTurn" class="primary" type="button">相手に交代</button></div>
-    </div>
     <div class="room-row"><p id="roomStatus" role="status">初回だけ、お二人のスマートフォンを登録します。</p><button id="leaveRoom" type="button" hidden>接続停止</button></div>
   </section>
   <section class="toolbar" aria-label="操作">
@@ -127,10 +142,20 @@
   <section id="transcript" aria-label="会話の文字起こし" aria-live="polite">
     <div class="placeholder" id="placeholder">ここに会話が表示されます。<br>端末をお二人の間に置いてください。</div>
   </section>
+  <section id="pairTranscripts" hidden aria-label="2人の会話">
+    <section class="pane host" aria-label="ご主人の端末の文字起こし">
+      <div class="pane-heading"><span id="hostTitle" class="pane-title">ご主人</span><span id="hostMic" class="mic-state">待機中</span></div>
+      <div id="hostLog" class="pane-log" aria-live="polite"><div id="placeholder-host" class="placeholder">ご主人の端末の音声を表示</div></div>
+    </section>
+    <section class="pane guest" aria-label="奥様の端末の文字起こし">
+      <div class="pane-heading"><span id="guestTitle" class="pane-title">奥様</span><span id="guestMic" class="mic-state">待機中</span></div>
+      <div id="guestLog" class="pane-log" aria-live="polite"><div id="placeholder-guest" class="placeholder">奥様の端末の音声を表示</div></div>
+    </section>
+  </section>
   <details class="note"><summary>利用上の注意</summary>
     ※ この試作品はブラウザの音声認識機能を利用します。Chromeなど対応ブラウザでお試しください。
     初回はマイクの使用を許可してください。認識結果は環境や周囲の音によって誤ることがあります。
-    このページを閉じると、表示中の会話履歴は消えます。ペアリング情報だけをブラウザ内に保存し、次回は自動接続します。ブラウザのデータを削除したときは再登録してください。再接続時はご主人側に残っている直近300発言が奥様側に再表示されます。2台モードはPeerJS Cloudで接続し、文字データをWebRTCで共有します。ブラウザの音声認識サービスは音声を外部で処理する場合があります。
+    このページを閉じると、表示中の会話履歴は消えます。ペアリング情報だけをブラウザ内に保存し、次回は自動接続します。ブラウザのデータを削除したときは再登録してください。再接続時はご主人側に残っている直近300発言が奥様側に再表示されます。2台モードでは各端末のマイクが認識した文字を対応する欄に表示します。声が両方のマイクに入ると同じ言葉が両方に表示される場合があります。端末はそれぞれの話す人の近くに置いてください。2台モードはPeerJS Cloudで接続し、文字データをWebRTCで共有します。ブラウザの音声認識サービスは音声を外部で処理する場合があります。
   </details>
 </main>
 <script>
@@ -141,9 +166,12 @@
   const transcript = $('transcript');
   const status = $('status');
   const names = {host:'ご主人', guest:'奥様'};
-  let mode = 'single', role = null, turn = null, connected = false;
+  let mode = 'single', role = null, connected = false;
   let peer = null, conn = null, pending = false, waitingTimer = null, generation = 0;
-  let recognition = null, shouldRun = false, active = false, passPending = false;
+  let recognition = null, shouldRun = false, active = false;
+  const mic = {host:false, guest:false};
+  const fontSizes = {single:24, pair:16};
+  const PROTOCOL = 5;
   let restartTimer = null, peerScript = null, qrScript = null, ignoreResults = false;
   const placeholderText = 'ここに会話が表示されます。';
   const opposite = r => r === 'host' ? 'guest' : 'host';
@@ -180,47 +208,62 @@
     $('singleMode').setAttribute('aria-pressed', String(!paired));
     $('pairMode').setAttribute('aria-pressed', String(paired));
     $('roomPanel').hidden = !paired;
+    $('transcript').hidden = paired;
+    $('pairTranscripts').hidden = !paired;
     $('roomSetup').hidden = connected || pending || !!savedPair;
     $('roomWaiting').hidden = !(pending && role === 'host' && !savedPair && $('roomCode').textContent);
     $('savedOptions').hidden = !savedPair || connected || pending;
     $('reconnectRoom').disabled = pending || connected;
-    $('roomConnected').hidden = !connected;
     $('leaveRoom').hidden = !(connected || pending || (savedPair && autoEnabled));
-    $('myRole').textContent = role ? '自分: ' + names[role] : '';
-    $('turnLabel').textContent = turn ? '話す番: ' + names[turn] : '準備中';
-    const canSpeak = !paired || (connected && turn === role);
-    $('start').disabled = !SpeechRecognition || active || shouldRun || !canSpeak || passPending;
-    $('stop').disabled = !(active || shouldRun) || passPending;
+    for (const person of ['host','guest']) {
+      $(person+'Title').textContent = names[person] + (role === person ? '（自分）' : '');
+      const indicator = $(person+'Mic');
+      indicator.textContent = !connected ? '未接続' : mic[person] ? '● 認識中' : '待機中';
+      indicator.classList.toggle('on', connected && mic[person]);
+    }
+    const canSpeak = !paired || connected;
+    $('start').disabled = !SpeechRecognition || active || shouldRun || !canSpeak;
+    $('stop').disabled = !(active || shouldRun);
     $('clear').disabled = paired && !connected;
-    $('passTurn').disabled = !connected || turn !== role || passPending;
   }
-  function clearInterim() { $('interim')?.remove(); }
+  function targetFor(speaker) { return speaker ? $(speaker+'Log') : transcript; }
+  function idFor(base,speaker) { return speaker ? base+'-'+speaker : base; }
+  function clearInterim(speaker = null) { $(idFor('interim',speaker))?.remove(); }
+  function clearAllInterim() { clearInterim(); clearInterim('host'); clearInterim('guest'); }
   function clearLog() {
-    log = []; transcript.replaceChildren();
-    const p = document.createElement('div');
-    p.id = 'placeholder'; p.className = 'placeholder'; p.textContent = placeholderText;
-    transcript.append(p);
+    log = [];
+    for (const speaker of [null,'host','guest']) {
+      const target = targetFor(speaker);
+      target.replaceChildren();
+      const p = document.createElement('div');
+      p.id = idFor('placeholder',speaker); p.className = 'placeholder';
+      p.textContent = speaker ? names[speaker]+'の端末の音声を表示' : placeholderText;
+      target.append(p);
+    }
   }
   function render(text, speaker, interim = false) {
-    if (!text.trim()) { if (interim) clearInterim(); return; }
-    $('placeholder')?.remove();
-    let node = interim ? $('interim') : null;
+    if (!text.trim()) { if (interim) clearInterim(speaker); return; }
+    const target = targetFor(speaker);
+    $(idFor('placeholder',speaker))?.remove();
+    let node = interim ? $(idFor('interim',speaker)) : null;
     if (!node) {
       node = document.createElement('div');
       node.className = 'entry' + (interim ? ' interim' : '');
-      if (interim) node.id = 'interim';
-      transcript.append(node);
+      if (interim) node.id = idFor('interim',speaker);
+      if (speaker) node.dataset.speaker = speaker;
+      target.append(node);
     }
     node.replaceChildren();
-    if (speaker) {
-      node.dataset.speaker = speaker;
-      const label = document.createElement('span');
-      label.className = 'speaker'; label.textContent = names[speaker] + (interim ? '（認識中）' : '');
-      node.append(label);
-    }
     node.append(document.createTextNode(text));
     if (!interim && speaker) log.push({speaker,text});
-    transcript.scrollTop = transcript.scrollHeight;
+    target.scrollTop = target.scrollHeight;
+  }
+  function notifyMic(value) {
+    if (mode === 'pair' && role) {
+      mic[role] = value;
+      if (canSend()) send({type:'mic', value});
+    }
+    refresh();
   }
   function canSend() { return mode === 'pair' && connected && conn?.open; }
   function send(message) {
@@ -230,13 +273,15 @@
   }
   function finalize(text) {
     if (!text.trim()) return;
-    clearInterim();
-    render(text, mode === 'pair' ? role : null);
+    const speaker = mode === 'pair' ? role : null;
+    clearInterim(speaker);
+    render(text, speaker);
     if (canSend()) send({type:'final', text});
   }
   function showInterim(text) {
-    if (text) render(text, mode === 'pair' ? role : null, true);
-    else clearInterim();
+    const speaker = mode === 'pair' ? role : null;
+    if (text) render(text, speaker, true);
+    else clearInterim(speaker);
     if (canSend()) send({type:'interim', text});
   }
   function stopRecognition(abort = false) {
@@ -249,26 +294,17 @@
     refresh();
   }
   function finishStop() {
-    clearInterim();
-    if (passPending) {
-      passPending = false;
-      if (canSend() && turn === role) {
-        const next = opposite(role);
-        if (send({type:'turn', next})) {
-          turn = next;
-          setStatus('相手の発言を待っています。');
-        }
-      }
-    }
+    clearInterim(mode === 'pair' ? role : null);
+    notifyMic(false);
     refresh();
   }
   function startRecognition() {
     if (!recognition || active || !shouldRun) return;
-    if (mode === 'pair' && (!connected || turn !== role)) { shouldRun = false; refresh(); return; }
+    if (mode === 'pair' && !connected) { shouldRun = false; refresh(); return; }
     try {
       ignoreResults = false; active = true; recognition.start(); refresh();
     } catch (_) {
-      active = false; shouldRun = false;
+      active = false; shouldRun = false; notifyMic(false);
       setStatus('音声認識を開始できませんでした。もう一度押してください。');
       refresh();
     }
@@ -280,11 +316,11 @@
     recognition.onstart = () => {
       active = true;
       if (!shouldRun) { try { recognition.abort(); } catch (_) {} return; }
-      setStatus('● 音声を聞き取っています。', true); refresh();
+      setStatus('● 自分のマイクで認識中。', true); notifyMic(true); refresh();
     };
     recognition.onresult = event => {
       if (ignoreResults) return;
-      if (mode === 'pair' && (!connected || turn !== role)) return;
+      if (mode === 'pair' && !connected) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const text = event.results[i][0].transcript;
@@ -301,13 +337,13 @@
         'audio-capture':'マイクが見つかりません。',
         'network':'音声認識の通信に失敗しました。再開してください。'
       };
-      shouldRun = false; setStatus(errors[event.error] || '音声認識エラー: ' + event.error);
+      shouldRun = false; notifyMic(false); setStatus(errors[event.error] || '音声認識エラー: ' + event.error);
       refresh();
     };
     recognition.onend = () => {
-      active = false; clearInterim();
-      if (!ignoreResults && canSend() && turn === role) send({type:'interim', text:''});
-      if (shouldRun && (mode === 'single' || (connected && turn === role))) {
+      active = false; clearInterim(mode === 'pair' ? role : null);
+      if (!ignoreResults && canSend()) send({type:'interim', text:''});
+      if (shouldRun && (mode === 'single' || connected)) {
         restartTimer = setTimeout(startRecognition, 350);
       } else finishStop();
       refresh();
@@ -394,8 +430,8 @@
     clearTimeout(waitingTimer);
     clearTimeout(retryTimer); retryTimer = null;
     const oldConn = conn, oldPeer = peer;
-    conn = null; peer = null; pending = false; connected = false; turn = null;
-    role = null; activeCode = null; passPending = false;
+    conn = null; peer = null; pending = false; connected = false;
+    role = null; activeCode = null; mic.host = mic.guest = false; clearAllInterim();
     stopRecognition(true);
     if (oldConn) { try { oldConn.close(); } catch (_) {} }
     if (oldPeer) { try { oldPeer.destroy(); } catch (_) {} }
@@ -417,7 +453,7 @@
   }
   function markConnected(history) {
     clearTimeout(waitingTimer);
-    pending = false; connected = true; turn = 'host';
+    pending = false; connected = true; mic.host = mic.guest = false;
     retryDelay = 3000; autoEnabled = true;
     if (!savedPair && role === 'host') clearLog();
     const persisted = persistPair();
@@ -428,35 +464,41 @@
       }
     }
     setRoomStatus(persisted ? '● 接続しました・自動接続登録済み' : '● 接続しました（登録情報を保存できませんでした）');
-    setStatus(turn === role ? '会話を開始してください。' : '相手の発言を待っています。');
+    setStatus('両方の端末で「会話を開始」を押してください。');
     refresh();
   }
   function attachConnection(c, g) {
     if (g !== generation || conn) { c.close(); return; }
     conn = c;
     waitingTimer = setTimeout(() => {
-      if (g === generation && !connected) endRoom('接続できませんでした。同じWi-Fiで再試行してください。', true);
+      if (g === generation && !connected) endRoom('接続できませんでした。両方の端末で最新版を再読み込みし、同じWi-Fiで再試行してください。', true);
     }, 25000);
     c.on('open', () => {
       if (g !== generation || conn !== c) return;
-      if (role === 'host') {
-        markConnected(); send({type:'init', history:log.slice(-300)});
+      if (role === 'guest') {
+        try { c.send({type:'hello', version:PROTOCOL}); }
+        catch (_) { endRoom('接続に失敗しました。', true); }
       }
     });
     c.on('data', msg => {
       if (g !== generation || conn !== c || !msg || typeof msg !== 'object') return;
-      if (msg.type === 'init' && role === 'guest' && !connected) { markConnected(msg.history); return; }
+      if (msg.type === 'hello' && role === 'host' && !connected) {
+        if (msg.version !== PROTOCOL) { autoEnabled = false; endRoom('両方の端末で最新版を開いてください。'); return; }
+        markConnected(); send({type:'init', version:PROTOCOL, history:log.slice(-300)}); return;
+      }
+      if (msg.type === 'init' && role === 'guest' && !connected) {
+        if (msg.version !== PROTOCOL) { autoEnabled = false; endRoom('両方の端末で最新版を開いてください。'); return; }
+        markConnected(msg.history); return;
+      }
       if (!connected) return;
       const remote = opposite(role);
-      if ((msg.type === 'final' || msg.type === 'interim') && turn === remote && typeof msg.text === 'string') {
+      if ((msg.type === 'final' || msg.type === 'interim') && typeof msg.text === 'string') {
         const text = msg.text.slice(0, 12000);
-        if (msg.type === 'final') { clearInterim(); render(text, remote); }
+        if (msg.type === 'final') { clearInterim(remote); render(text, remote); }
         else if (text) render(text, remote, true);
-        else clearInterim();
+        else clearInterim(remote);
       }
-      if (msg.type === 'turn' && turn === remote && msg.next === role) {
-        clearInterim(); turn = role; setStatus('あなたの番です。「会話を開始」を押してください。'); refresh();
-      }
+      if (msg.type === 'mic' && typeof msg.value === 'boolean') { mic[remote] = msg.value; refresh(); }
       if (msg.type === 'clear') clearLog();
     });
     c.on('close', () => { if (g === generation && conn === c) endRoom('接続が終了しました。', true); });
@@ -503,10 +545,10 @@
     if (connected || pending) {
       if (!window.confirm('現在の2台接続を終了しますか？')) return;
     }
-    if (transcript.querySelector('.entry') && !window.confirm('モードを切り替えると現在の会話履歴が消えます。よろしいですか？')) return;
+    if ((log.length || transcript.querySelector('.entry')) && !window.confirm('モードを切り替えると現在の会話履歴が消えます。よろしいですか？')) return;
     autoEnabled = false;
     endRoom('初回だけ、お二人のスマートフォンを登録します。');
-    mode = next; rememberMode(next); clearLog();
+    mode = next; rememberMode(next); clearLog(); applyFont();
     setStatus(next === 'single' ? '開始ボタンを押すと音声認識を始めます。' : 'まず2台を接続してください。');
     refresh();
     if (mode === 'pair' && savedPair) connectSaved();
@@ -549,19 +591,21 @@
       if (e.name !== 'AbortError') setRoomStatus('共有できませんでした。接続コードをお使いください。');
     }
   };
-  $('passTurn').onclick = () => {
-    if (!connected || turn !== role || passPending) return;
-    passPending = true; stopRecognition(); refresh();
-  };
   $('start').onclick = () => { shouldRun = true; startRecognition(); };
   $('stop').onclick = () => { stopRecognition(); setStatus('一時停止中です。'); };
   $('clear').onclick = () => {
     if (mode === 'pair' && !window.confirm('両方のスマートフォンの会話履歴を消去しますか？')) return;
     clearLog(); if (canSend()) send({type:'clear'});
   };
+  function applyFont() {
+    const size = fontSizes[mode];
+    $('fontSize').value = String(size);
+    document.documentElement.style.setProperty('--font-size', size+'px');
+    $('sizeValue').textContent = String(size);
+  }
   $('fontSize').oninput = () => {
-    document.documentElement.style.setProperty('--font-size', $('fontSize').value + 'px');
-    $('sizeValue').textContent = $('fontSize').value;
+    fontSizes[mode] = Number($('fontSize').value);
+    applyFont();
   };
   // 初回招待リンクはコードを入力するだけ。本人が初回登録を押して接続する。
   try {
@@ -575,7 +619,7 @@
       mode = 'pair'; connectSaved();
     }
   } catch (_) {}
-  refresh();
+  applyFont(); refresh();
 })();
 </script>
 </body>
