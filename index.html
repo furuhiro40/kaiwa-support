@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ふたりの会話サポート</title>
+<style>
+  :root { --font-size: 36px; --bg: #f5f7fa; --ink: #17212b; --accent: #145da0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Noto Sans JP", sans-serif; }
+  header { padding: 18px 22px 10px; text-align: center; }
+  h1 { margin: 0; font-size: clamp(25px, 4vw, 38px); }
+  .sub { margin: 7px 0 0; color: #52606d; font-size: 16px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 12px 18px 28px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: center; padding: 15px; background: white; border: 1px solid #d8dee6; border-radius: 16px; }
+  button { border: 0; border-radius: 12px; padding: 15px 22px; min-height: 56px; font-size: 20px; font-weight: 700; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 4px solid #f4b942; outline-offset: 3px; }
+  #start { background: #176b3a; color: white; }
+  #stop { background: #9d2d2d; color: white; }
+  #clear { background: #e8edf2; color: #17212b; }
+  .size-control { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; }
+  input[type=range] { width: 170px; accent-color: var(--accent); }
+  #status { text-align: center; font-size: 17px; font-weight: 650; padding: 13px 8px; color: #465564; }
+  #status.listening { color: #176b3a; }
+  #transcript { background: white; border: 2px solid #cbd5df; border-radius: 18px; min-height: 48vh; max-height: 65vh; overflow-y: auto; padding: 24px; }
+  .entry { font-size: var(--font-size); line-height: 1.55; padding: 10px 2px 17px; border-bottom: 1px solid #e1e6eb; overflow-wrap: anywhere; }
+  .entry:last-child { border-bottom: 0; }
+  .interim { color: #64748b; }
+  .placeholder { color: #64748b; font-size: 24px; text-align: center; padding: 48px 12px; }
+  .note { max-width: 900px; margin: 15px auto 0; color: #52606d; font-size: 14px; line-height: 1.7; }
+  @media (max-width: 600px) {
+    main { padding: 8px 10px 20px; }
+    .toolbar { justify-content: stretch; }
+    .toolbar button { flex: 1 1 42%; }
+    .size-control { flex: 1 1 100%; justify-content: center; flex-wrap: wrap; }
+    #transcript { min-height: 52vh; padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>ふたりの会話サポート</h1>
+  <p class="sub">お二人の声を文字にして表示します</p>
+</header>
+<main>
+  <section class="toolbar" aria-label="操作">
+    <button id="start" type="button">▶ 会話を開始</button>
+    <button id="stop" type="button" disabled>■ 一時停止</button>
+    <button id="clear" type="button">履歴を消去</button>
+    <label class="size-control" for="fontSize">
+      文字サイズ <span id="sizeValue">36</span> px
+      <input id="fontSize" type="range" min="22" max="64" step="2" value="36">
+    </label>
+  </section>
+  <div id="status" role="status" aria-live="polite">開始ボタンを押すと音声認識を始めます。</div>
+  <section id="transcript" aria-label="会話の文字起こし" aria-live="polite">
+    <div class="placeholder" id="placeholder">ここに会話が表示されます。<br>端末をお二人の間に置いてください。</div>
+  </section>
+  <p class="note">
+    ※ この試作品はブラウザの音声認識機能を利用します。Chromeなど対応ブラウザでお試しください。
+    初回はマイクの使用を許可してください。認識結果は環境や周囲の音によって誤ることがあります。
+    このページを閉じると、表示中の会話履歴は消えます。
+  </p>
+</main>
+<script>
+(() => {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const startButton = document.getElementById('start');
+  const stopButton = document.getElementById('stop');
+  const clearButton = document.getElementById('clear');
+  const transcript = document.getElementById('transcript');
+  const status = document.getElementById('status');
+  const fontSize = document.getElementById('fontSize');
+  const sizeValue = document.getElementById('sizeValue');
+  const placeholder = document.getElementById('placeholder');
+
+  let recognition = null;
+  let shouldRun = false;
+  let finalText = '';
+
+  function setStatus(message, listening = false) {
+    status.textContent = message;
+    status.classList.toggle('listening', listening);
+  }
+  function addFinal(text) {
+    const clean = text.trim();
+    if (!clean) return;
+    placeholder?.remove();
+    const line = document.createElement('div');
+    line.className = 'entry';
+    line.textContent = clean;
+    transcript.appendChild(line);
+    transcript.scrollTop = transcript.scrollHeight;
+  }
+  function showInterim(text) {
+    let node = document.getElementById('interim');
+    if (!node) {
+      placeholder?.remove();
+      node = document.createElement('div');
+      node.id = 'interim';
+      node.className = 'entry interim';
+      transcript.appendChild(node);
+    }
+    node.textContent = text;
+    transcript.scrollTop = transcript.scrollHeight;
+  }
+  function clearInterim() {
+    document.getElementById('interim')?.remove();
+  }
+
+  if (!SpeechRecognition) {
+    startButton.disabled = true;
+    setStatus('このブラウザは音声認識に対応していません。最新版のGoogle Chromeでお試しください。');
+  } else {
+    recognition = new SpeechRecognition();
+    recognition.lang = 'ja-JP';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      startButton.disabled = true;
+      stopButton.disabled = false;
+      setStatus('● 音声を聞き取っています。お話しください。', true);
+    };
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const text = event.results[i][0].transcript;
+        if (event.results[i].isFinal) addFinal(text);
+        else interim += text;
+      }
+      if (interim) showInterim(interim);
+      else clearInterim();
+    };
+    recognition.onerror = (event) => {
+      const messages = {
+        'not-allowed': 'マイクの使用が許可されていません。ブラウザの設定でマイクを許可してください。',
+        'audio-capture': 'マイクが見つかりません。接続や設定を確認してください。',
+        'no-speech': '声を検出できませんでした。続けてお話しください。',
+        'network': '音声認識の通信で問題が起きました。ネット接続を確認してください。'
+      };
+      setStatus(messages[event.error] || `音声認識エラー：${event.error}`);
+    };
+    recognition.onend = () => {
+      clearInterim();
+      if (shouldRun) {
+        // 一時的に認識が終了した場合は再開を試みる
+        window.setTimeout(() => {
+          if (shouldRun) {
+            try { recognition.start(); } catch (_) {}
+          }
+        }, 250);
+      } else {
+        startButton.disabled = false;
+        stopButton.disabled = true;
+        setStatus('一時停止中です。再開するには「会話を開始」を押してください。');
+      }
+    };
+  }
+
+  startButton.addEventListener('click', () => {
+    if (!recognition) return;
+    shouldRun = true;
+    try { recognition.start(); }
+    catch (_) { setStatus('音声認識を準備しています。少し待ってからもう一度お試しください。'); }
+  });
+  stopButton.addEventListener('click', () => {
+    shouldRun = false;
+    recognition?.stop();
+  });
+  clearButton.addEventListener('click', () => {
+    transcript.innerHTML = '<div class="placeholder" id="placeholder">ここに会話が表示されます。<br>端末をお二人の間に置いてください。</div>';
+  });
+  fontSize.addEventListener('input', () => {
+    document.documentElement.style.setProperty('--font-size', `${fontSize.value}px`);
+    sizeValue.textContent = fontSize.value;
+  });
+})();
+</script>
+</body>
+</html>
