@@ -88,20 +88,24 @@
   <section id="roomPanel" class="room" hidden aria-label="2台の接続">
     <div id="roomSetup">
       <div class="room-row">
-        <button id="createRoom" class="primary" type="button">ルーム作成（ご主人）</button>
+        <button id="createRoom" class="primary" type="button">初回登録（ご主人）</button>
       </div>
       <div class="room-row">
         <input id="joinCode" type="text" placeholder="接続コード" aria-label="接続コード" autocapitalize="characters" autocomplete="off" maxlength="20">
-        <button id="joinRoom" type="button">参加（奥様）</button>
+        <button id="joinRoom" type="button">初回登録（奥様）</button>
       </div>
     </div>
     <div id="roomWaiting" hidden>
-      <div class="room-row"><strong>接続コード</strong> <span id="roomCode"></span> <button id="copyCode" type="button">コピー</button></div>
+      <div class="room-row"><strong>接続コード</strong> <span id="roomCode"></span> <button id="copyCode" type="button">コードをコピー</button><button id="shareInvite" type="button">招待リンクを共有</button></div>
+    </div>
+    <div id="savedOptions" class="room-row" hidden>
+      <button id="reconnectRoom" class="primary" type="button">再接続</button>
+      <button id="forgetPair" type="button">ペアリング解除</button>
     </div>
     <div id="roomConnected" hidden>
       <div class="room-row"><span id="myRole"></span><span id="turnLabel"></span><button id="passTurn" class="primary" type="button">相手に交代</button></div>
     </div>
-    <div class="room-row"><p id="roomStatus" role="status">片方でルームを作り、もう片方でコードを入力してください。</p><button id="leaveRoom" type="button" hidden>接続終了</button></div>
+    <div class="room-row"><p id="roomStatus" role="status">初回だけ、お二人のスマートフォンを登録します。</p><button id="leaveRoom" type="button" hidden>接続停止</button></div>
   </section>
   <section class="toolbar" aria-label="操作">
     <button id="start" type="button">▶ 会話を開始</button>
@@ -119,7 +123,7 @@
   <details class="note"><summary>利用上の注意</summary>
     ※ この試作品はブラウザの音声認識機能を利用します。Chromeなど対応ブラウザでお試しください。
     初回はマイクの使用を許可してください。認識結果は環境や周囲の音によって誤ることがあります。
-    このページを閉じると、表示中の会話履歴は消えます。2台モードはPeerJS Cloudで接続し、文字データをWebRTCで共有します。ブラウザの音声認識サービスは音声を外部で処理する場合があります。
+    このページを閉じると、表示中の会話履歴は消えます。ペアリング情報だけをブラウザ内に保存し、次回は自動接続します。ブラウザのデータを削除したときは再登録してください。再接続時はご主人側に残っている直近300発言が奥様側に再表示されます。2台モードはPeerJS Cloudで接続し、文字データをWebRTCで共有します。ブラウザの音声認識サービスは音声を外部で処理する場合があります。
   </details>
 </main>
 <script>
@@ -136,6 +140,28 @@
   let restartTimer = null, peerScript = null, ignoreResults = false;
   const placeholderText = 'ここに会話が表示されます。';
   const opposite = r => r === 'host' ? 'guest' : 'host';
+  const PAIR_KEY = 'kaiwa-pair-v4';
+  const MODE_KEY = 'kaiwa-mode-v4';
+  function validCode(value) { return typeof value === 'string' && /^[A-HJ-NP-Z2-9]{12}$/.test(value); }
+  function readPair() {
+    try {
+      const value = JSON.parse(localStorage.getItem(PAIR_KEY));
+      return value && ['host','guest'].includes(value.role) && validCode(value.code) ? value : null;
+    } catch (_) { return null; }
+  }
+  let savedPair = readPair(), activeCode = null;
+  let autoEnabled = false, retryTimer = null, retryDelay = 3000, log = [];
+  function rememberMode(value) {
+    try { localStorage.setItem(MODE_KEY, value); } catch (_) {}
+  }
+  function persistPair() {
+    savedPair = {role, code:activeCode};
+    rememberMode('pair');
+    try {
+      localStorage.setItem(PAIR_KEY, JSON.stringify(savedPair));
+      return true;
+    } catch (_) { return false; }
+  }
 
   function setStatus(text, listening = false) {
     status.textContent = text;
@@ -147,10 +173,12 @@
     $('singleMode').setAttribute('aria-pressed', String(!paired));
     $('pairMode').setAttribute('aria-pressed', String(paired));
     $('roomPanel').hidden = !paired;
-    $('roomSetup').hidden = connected || pending;
-    $('roomWaiting').hidden = !(pending && role === 'host' && $('roomCode').textContent);
+    $('roomSetup').hidden = connected || pending || !!savedPair;
+    $('roomWaiting').hidden = !(pending && role === 'host' && !savedPair && $('roomCode').textContent);
+    $('savedOptions').hidden = !savedPair || connected || pending;
+    $('reconnectRoom').disabled = pending || connected;
     $('roomConnected').hidden = !connected;
-    $('leaveRoom').hidden = !(connected || pending);
+    $('leaveRoom').hidden = !(connected || pending || (savedPair && autoEnabled));
     $('myRole').textContent = role ? '自分: ' + names[role] : '';
     $('turnLabel').textContent = turn ? '話す番: ' + names[turn] : '準備中';
     const canSpeak = !paired || (connected && turn === role);
@@ -161,7 +189,7 @@
   }
   function clearInterim() { $('interim')?.remove(); }
   function clearLog() {
-    transcript.replaceChildren();
+    log = []; transcript.replaceChildren();
     const p = document.createElement('div');
     p.id = 'placeholder'; p.className = 'placeholder'; p.textContent = placeholderText;
     transcript.append(p);
@@ -184,13 +212,14 @@
       node.append(label);
     }
     node.append(document.createTextNode(text));
+    if (!interim && speaker) log.push({speaker,text});
     transcript.scrollTop = transcript.scrollHeight;
   }
   function canSend() { return mode === 'pair' && connected && conn?.open; }
   function send(message) {
     if (!canSend()) return false;
     try { conn.send(message); return true; }
-    catch (_) { endRoom('接続が切れました。ルームを作り直してください。'); return false; }
+    catch (_) { endRoom('接続が切れました。', true); return false; }
   }
   function finalize(text) {
     if (!text.trim()) return;
@@ -296,25 +325,45 @@
     return Array.from(bytes, b => chars[b % chars.length]).join('');
   }
   const peerId = code => 'kaiwa-v3-' + code.toLowerCase();
-  function endRoom(message) {
+  function endRoom(message, retry = false) {
     generation++;
     clearTimeout(waitingTimer);
+    clearTimeout(retryTimer); retryTimer = null;
     const oldConn = conn, oldPeer = peer;
     conn = null; peer = null; pending = false; connected = false; turn = null;
-    role = null; passPending = false;
+    role = null; activeCode = null; passPending = false;
     stopRecognition(true);
     if (oldConn) { try { oldConn.close(); } catch (_) {} }
     if (oldPeer) { try { oldPeer.destroy(); } catch (_) {} }
     $('roomCode').textContent = '';
-    setRoomStatus(message);
-    if (mode === 'pair') setStatus(message);
+    if (retry && mode === 'pair' && savedPair && autoEnabled) {
+      setRoomStatus('相手を待っています。自動で再接続します。');
+      setStatus('接続待ち…');
+      const delay = retryDelay;
+      retryDelay = Math.min(retryDelay * 1.5, 10000);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (mode === 'pair' && savedPair && autoEnabled) beginRoom(savedPair.role === 'host', savedPair.code);
+      }, delay);
+    } else {
+      setRoomStatus(message);
+      if (mode === 'pair') setStatus(message);
+    }
     refresh();
   }
-  function markConnected() {
+  function markConnected(history) {
     clearTimeout(waitingTimer);
     pending = false; connected = true; turn = 'host';
-    clearLog();
-    setRoomStatus('● 接続しました');
+    retryDelay = 3000; autoEnabled = true;
+    if (!savedPair && role === 'host') clearLog();
+    const persisted = persistPair();
+    if (role === 'guest') {
+      clearLog();
+      if (Array.isArray(history)) for (const item of history) {
+        if (item && ['host','guest'].includes(item.speaker) && typeof item.text === 'string') render(item.text.slice(0,12000), item.speaker);
+      }
+    }
+    setRoomStatus(persisted ? '● 接続しました・自動接続登録済み' : '● 接続しました（登録情報を保存できませんでした）');
     setStatus(turn === role ? '会話を開始してください。' : '相手の発言を待っています。');
     refresh();
   }
@@ -322,17 +371,17 @@
     if (g !== generation || conn) { c.close(); return; }
     conn = c;
     waitingTimer = setTimeout(() => {
-      if (g === generation && !connected) endRoom('接続できませんでした。同じWi-Fiで再試行してください。');
+      if (g === generation && !connected) endRoom('接続できませんでした。同じWi-Fiで再試行してください。', true);
     }, 25000);
     c.on('open', () => {
       if (g !== generation || conn !== c) return;
       if (role === 'host') {
-        markConnected(); send({type:'init'});
+        markConnected(); send({type:'init', history:log.slice(-300)});
       }
     });
     c.on('data', msg => {
       if (g !== generation || conn !== c || !msg || typeof msg !== 'object') return;
-      if (msg.type === 'init' && role === 'guest' && !connected) { markConnected(); return; }
+      if (msg.type === 'init' && role === 'guest' && !connected) { markConnected(msg.history); return; }
       if (!connected) return;
       const remote = opposite(role);
       if ((msg.type === 'final' || msg.type === 'interim') && turn === remote && typeof msg.text === 'string') {
@@ -346,18 +395,19 @@
       }
       if (msg.type === 'clear') clearLog();
     });
-    c.on('close', () => { if (g === generation && conn === c) endRoom('接続が終了しました。'); });
-    c.on('error', () => { if (g === generation && conn === c) endRoom('通信エラーです。再接続してください。'); });
+    c.on('close', () => { if (g === generation && conn === c) endRoom('接続が終了しました。', true); });
+    c.on('error', () => { if (g === generation && conn === c) endRoom('通信エラーです。再接続してください。', true); });
   }
-  async function beginRoom(asHost) {
+  async function beginRoom(asHost, knownCode) {
     if (mode !== 'pair' || pending || connected) return;
-    const code = asHost ? randomCode() : $('joinCode').value.toUpperCase().replace(/[\s-]/g, '');
-    if (!/^[A-HJ-NP-Z2-9]{12}$/.test(code)) { setRoomStatus('12文字の接続コードを入力してください。'); return; }
+    clearTimeout(retryTimer); retryTimer = null;
+    const code = knownCode || (asHost ? randomCode() : $('joinCode').value.toUpperCase().replace(/[\s-]/g, ''));
+    if (!validCode(code)) { setRoomStatus('12文字の接続コードを入力してください。'); return; }
     const g = ++generation;
-    role = asHost ? 'host' : 'guest'; pending = true;
+    role = asHost ? 'host' : 'guest'; activeCode = code; pending = true; autoEnabled = true;
     setRoomStatus('接続を準備しています…'); refresh();
     waitingTimer = setTimeout(() => {
-      if (g === generation && !connected) endRoom('通信サービスに接続できませんでした。');
+      if (g === generation && !connected) endRoom('通信サービスに接続できませんでした。', true);
     }, 20000);
     try {
       await loadPeer();
@@ -369,7 +419,7 @@
         clearTimeout(waitingTimer);
         if (asHost) {
           $('roomCode').textContent = code;
-          setRoomStatus('奥様の参加を待っています。コードはお二人だけで共有してください。'); refresh();
+          setRoomStatus(savedPair ? '奥様のスマートフォンを待っています。' : '奥様の参加を待っています。コードや招待リンクはお二人だけで共有してください。'); refresh();
         } else {
           setRoomStatus('相手のスマートフォンに接続しています…');
           attachConnection(p.connect(peerId(code), {reliable:true, serialization:'json'}), g);
@@ -379,9 +429,9 @@
         if (g !== generation || !asHost || connected || conn) { c.close(); return; }
         attachConnection(c, g);
       });
-      p.on('error', () => { if (g === generation) endRoom('接続に失敗しました。コードや通信環境を確認して再試行してください。'); });
-      p.on('disconnected', () => { if (g === generation) endRoom('通信サービスとの接続が切れました。再接続してください。'); });
-    } catch (_) { if (g === generation) endRoom('接続機能を読み込めませんでした。ネット接続を確認してください。'); }
+      p.on('error', () => { if (g === generation) endRoom('接続に失敗しました。コードや通信環境を確認して再試行してください。', true); });
+      p.on('disconnected', () => { if (g === generation) endRoom('通信サービスとの接続が切れました。再接続してください。', true); });
+    } catch (_) { if (g === generation) endRoom('接続機能を読み込めませんでした。ネット接続を確認してください。', true); }
   }
   function changeMode(next) {
     if (mode === next) return;
@@ -389,10 +439,12 @@
       if (!window.confirm('現在の2台接続を終了しますか？')) return;
     }
     if (transcript.querySelector('.entry') && !window.confirm('モードを切り替えると現在の会話履歴が消えます。よろしいですか？')) return;
-    endRoom('片方でルームを作り、もう片方でコードを入力してください。');
-    mode = next; clearLog();
+    autoEnabled = false;
+    endRoom('初回だけ、お二人のスマートフォンを登録します。');
+    mode = next; rememberMode(next); clearLog();
     setStatus(next === 'single' ? '開始ボタンを押すと音声認識を始めます。' : 'まず2台を接続してください。');
     refresh();
+    if (mode === 'pair' && savedPair) connectSaved();
   }
   $('singleMode').onclick = () => changeMode('single');
   $('pairMode').onclick = () => changeMode('pair');
@@ -402,7 +454,37 @@
     try { await navigator.clipboard.writeText($('roomCode').textContent); setRoomStatus('コードをコピーしました。奥様に共有してください。'); }
     catch (_) { setRoomStatus('表示されているコードを入力してください。'); }
   };
-  $('leaveRoom').onclick = () => endRoom('接続を終了しました。');
+  function connectSaved() {
+    if (!savedPair || mode !== 'pair') return;
+    autoEnabled = true; retryDelay = 3000;
+    beginRoom(savedPair.role === 'host', savedPair.code);
+  }
+  $('reconnectRoom').onclick = connectSaved;
+  $('leaveRoom').onclick = () => {
+    autoEnabled = false;
+    endRoom(savedPair ? '接続を停止しました。「再接続」で再開できます。' : '接続を停止しました。');
+  };
+  $('forgetPair').onclick = () => {
+    if (!window.confirm('この端末のペアリング登録と表示履歴を消去しますか？ 再登録するには相手側でも登録を解除してください。')) return;
+    autoEnabled = false; savedPair = null;
+    try { localStorage.removeItem(PAIR_KEY); } catch (_) {}
+    endRoom('登録を解除しました。もう一度初回登録ができます。'); clearLog();
+  };
+  $('shareInvite').onclick = async () => {
+    const code = $('roomCode').textContent;
+    if (!validCode(code)) return;
+    const url = new URL(location.href);
+    url.hash = 'pair=' + code;
+    try {
+      if (navigator.share) await navigator.share({title:'ふたりの会話サポート', text:'奥様用の初回登録リンクです。',url:url.href});
+      else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(url.href);
+        setRoomStatus('招待リンクをコピーしました。奥様だけに送ってください。');
+      } else setRoomStatus('招待リンクの共有ができません。接続コードをお使いください。');
+    } catch (e) {
+      if (e.name !== 'AbortError') setRoomStatus('共有できませんでした。接続コードをお使いください。');
+    }
+  };
   $('passTurn').onclick = () => {
     if (!connected || turn !== role || passPending) return;
     passPending = true; stopRecognition(); refresh();
@@ -417,6 +499,18 @@
     document.documentElement.style.setProperty('--font-size', $('fontSize').value + 'px');
     $('sizeValue').textContent = $('fontSize').value;
   };
+  // 初回招待リンクはコードを入力するだけ。本人が初回登録を押して接続する。
+  try {
+    const invite = location.hash.match(/^#pair=([A-HJ-NP-Z2-9]{12})$/);
+    if (invite && !savedPair) {
+      mode = 'pair';
+      $('joinCode').value = invite[1];
+      setRoomStatus('「初回登録（奥様）」を押してください。');
+      history.replaceState(null, '', location.pathname + location.search);
+    } else if (savedPair && localStorage.getItem(MODE_KEY) !== 'single') {
+      mode = 'pair'; connectSaved();
+    }
+  } catch (_) {}
   refresh();
 })();
 </script>
