@@ -43,6 +43,36 @@
     .placeholder { padding: 24px 4px; }
     .note { margin: 5px 0 0; font-size: 10px; line-height: 1.4; flex-shrink: 0; }
   }
+  [hidden] { display: none !important; }
+  button:disabled { opacity: .48; cursor: default; }
+  .modebar { display: flex; justify-content: center; gap: 6px; margin: 0 0 8px; flex-shrink: 0; }
+  .modebar button { min-height: 38px; padding: 6px 14px; font-size: 15px; border: 1px solid #aebbc8; background: white; color: var(--ink); }
+  .modebar button[aria-pressed=true] { background: #145da0; color: white; border-color: #145da0; }
+  .room { background: white; border: 1px solid #cbd5df; border-radius: 10px; padding: 8px; margin-bottom: 6px; font-size: 14px; flex-shrink: 0; }
+  .room button { min-height: 40px; padding: 5px 10px; font-size: 14px; border: 1px solid #cbd5df; color: var(--ink); background: #edf3f8; }
+  .room button.primary { background: #145da0; color: white; border: none; }
+  .room input { min-height: 40px; border: 1px solid #8798a9; border-radius: 7px; padding: 5px 8px; font-size: 16px; width: min(100%, 180px); color: var(--ink); }
+  .room-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+  .room-row + .room-row { margin-top: 6px; }
+  #roomCode { font-family: monospace; font-size: 19px; letter-spacing: .12em; }
+  #roomStatus { margin: 4px 0; text-align: center; font-weight: 650; }
+  #turnLabel { font-weight: 700; }
+  .entry[data-speaker] { border-bottom: 0; border-radius: 9px; padding: 8px 10px; margin-bottom: 7px; }
+  .entry[data-speaker=host] { background: #e8f1fc; color: #142d49; }
+  .entry[data-speaker=guest] { background: #fcebed; color: #572938; }
+  .speaker { display: block; font-size: 13px; font-weight: 700; line-height: 1.4; margin-bottom: 2px; }
+  .entry.interim { opacity: .65; }
+  @media (max-width: 600px) {
+    .modebar { margin-bottom: 4px; gap: 4px; }
+    .modebar button { font-size: 12px; min-height: 32px; padding: 4px 9px; }
+    .room { padding: 5px; font-size: 12px; margin-bottom: 4px; }
+    .room button { font-size: 12px; min-height: 36px; padding: 4px 6px; }
+    .room input { min-height: 36px; }
+    .room-row { gap: 4px; }
+    #roomStatus { margin: 2px; }
+    .speaker { font-size: 12px; }
+    .note summary { font-size: 11px; cursor: pointer; }
+  }
 </style>
 </head>
 <body>
@@ -51,6 +81,28 @@
   <p class="sub">お二人の声を文字にして表示します</p>
 </header>
 <main>
+  <nav class="modebar" aria-label="会話モード">
+    <button id="singleMode" type="button" aria-pressed="true">1台モード</button>
+    <button id="pairMode" type="button" aria-pressed="false">2台モード</button>
+  </nav>
+  <section id="roomPanel" class="room" hidden aria-label="2台の接続">
+    <div id="roomSetup">
+      <div class="room-row">
+        <button id="createRoom" class="primary" type="button">ルーム作成（ご主人）</button>
+      </div>
+      <div class="room-row">
+        <input id="joinCode" type="text" placeholder="接続コード" aria-label="接続コード" autocapitalize="characters" autocomplete="off" maxlength="20">
+        <button id="joinRoom" type="button">参加（奥様）</button>
+      </div>
+    </div>
+    <div id="roomWaiting" hidden>
+      <div class="room-row"><strong>接続コード</strong> <span id="roomCode"></span> <button id="copyCode" type="button">コピー</button></div>
+    </div>
+    <div id="roomConnected" hidden>
+      <div class="room-row"><span id="myRole"></span><span id="turnLabel"></span><button id="passTurn" class="primary" type="button">相手に交代</button></div>
+    </div>
+    <div class="room-row"><p id="roomStatus" role="status">片方でルームを作り、もう片方でコードを入力してください。</p><button id="leaveRoom" type="button" hidden>接続終了</button></div>
+  </section>
   <section class="toolbar" aria-label="操作">
     <button id="start" type="button">▶ 会話を開始</button>
     <button id="stop" type="button" disabled>■ 一時停止</button>
@@ -64,126 +116,308 @@
   <section id="transcript" aria-label="会話の文字起こし" aria-live="polite">
     <div class="placeholder" id="placeholder">ここに会話が表示されます。<br>端末をお二人の間に置いてください。</div>
   </section>
-  <p class="note">
+  <details class="note"><summary>利用上の注意</summary>
     ※ この試作品はブラウザの音声認識機能を利用します。Chromeなど対応ブラウザでお試しください。
     初回はマイクの使用を許可してください。認識結果は環境や周囲の音によって誤ることがあります。
-    このページを閉じると、表示中の会話履歴は消えます。
-  </p>
+    このページを閉じると、表示中の会話履歴は消えます。2台モードはPeerJS Cloudで接続し、文字データをWebRTCで共有します。ブラウザの音声認識サービスは音声を外部で処理する場合があります。
+  </details>
 </main>
 <script>
 (() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const startButton = document.getElementById('start');
-  const stopButton = document.getElementById('stop');
-  const clearButton = document.getElementById('clear');
-  const transcript = document.getElementById('transcript');
-  const status = document.getElementById('status');
-  const fontSize = document.getElementById('fontSize');
-  const sizeValue = document.getElementById('sizeValue');
-  const placeholder = document.getElementById('placeholder');
+  const transcript = $('transcript');
+  const status = $('status');
+  const names = {host:'ご主人', guest:'奥様'};
+  let mode = 'single', role = null, turn = null, connected = false;
+  let peer = null, conn = null, pending = false, waitingTimer = null, generation = 0;
+  let recognition = null, shouldRun = false, active = false, passPending = false;
+  let restartTimer = null, peerScript = null, ignoreResults = false;
+  const placeholderText = 'ここに会話が表示されます。';
+  const opposite = r => r === 'host' ? 'guest' : 'host';
 
-  let recognition = null;
-  let shouldRun = false;
-  let finalText = '';
-
-  function setStatus(message, listening = false) {
-    status.textContent = message;
+  function setStatus(text, listening = false) {
+    status.textContent = text;
     status.classList.toggle('listening', listening);
   }
-  function addFinal(text) {
-    const clean = text.trim();
-    if (!clean) return;
-    placeholder?.remove();
-    const line = document.createElement('div');
-    line.className = 'entry';
-    line.textContent = clean;
-    transcript.appendChild(line);
+  function setRoomStatus(text) { $('roomStatus').textContent = text; }
+  function refresh() {
+    const paired = mode === 'pair';
+    $('singleMode').setAttribute('aria-pressed', String(!paired));
+    $('pairMode').setAttribute('aria-pressed', String(paired));
+    $('roomPanel').hidden = !paired;
+    $('roomSetup').hidden = connected || pending;
+    $('roomWaiting').hidden = !(pending && role === 'host' && $('roomCode').textContent);
+    $('roomConnected').hidden = !connected;
+    $('leaveRoom').hidden = !(connected || pending);
+    $('myRole').textContent = role ? '自分: ' + names[role] : '';
+    $('turnLabel').textContent = turn ? '話す番: ' + names[turn] : '準備中';
+    const canSpeak = !paired || (connected && turn === role);
+    $('start').disabled = !SpeechRecognition || active || shouldRun || !canSpeak || passPending;
+    $('stop').disabled = !(active || shouldRun) || passPending;
+    $('clear').disabled = paired && !connected;
+    $('passTurn').disabled = !connected || turn !== role || passPending;
+  }
+  function clearInterim() { $('interim')?.remove(); }
+  function clearLog() {
+    transcript.replaceChildren();
+    const p = document.createElement('div');
+    p.id = 'placeholder'; p.className = 'placeholder'; p.textContent = placeholderText;
+    transcript.append(p);
+  }
+  function render(text, speaker, interim = false) {
+    if (!text.trim()) { if (interim) clearInterim(); return; }
+    $('placeholder')?.remove();
+    let node = interim ? $('interim') : null;
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'entry' + (interim ? ' interim' : '');
+      if (interim) node.id = 'interim';
+      transcript.append(node);
+    }
+    node.replaceChildren();
+    if (speaker) {
+      node.dataset.speaker = speaker;
+      const label = document.createElement('span');
+      label.className = 'speaker'; label.textContent = names[speaker] + (interim ? '（認識中）' : '');
+      node.append(label);
+    }
+    node.append(document.createTextNode(text));
     transcript.scrollTop = transcript.scrollHeight;
+  }
+  function canSend() { return mode === 'pair' && connected && conn?.open; }
+  function send(message) {
+    if (!canSend()) return false;
+    try { conn.send(message); return true; }
+    catch (_) { endRoom('接続が切れました。ルームを作り直してください。'); return false; }
+  }
+  function finalize(text) {
+    if (!text.trim()) return;
+    clearInterim();
+    render(text, mode === 'pair' ? role : null);
+    if (canSend()) send({type:'final', text});
   }
   function showInterim(text) {
-    let node = document.getElementById('interim');
-    if (!node) {
-      placeholder?.remove();
-      node = document.createElement('div');
-      node.id = 'interim';
-      node.className = 'entry interim';
-      transcript.appendChild(node);
+    if (text) render(text, mode === 'pair' ? role : null, true);
+    else clearInterim();
+    if (canSend()) send({type:'interim', text});
+  }
+  function stopRecognition(abort = false) {
+    shouldRun = false; clearTimeout(restartTimer);
+    if (abort) ignoreResults = true;
+    if (active && recognition) {
+      try { abort ? recognition.abort() : recognition.stop(); }
+      catch (_) { active = false; finishStop(); }
+    } else finishStop();
+    refresh();
+  }
+  function finishStop() {
+    clearInterim();
+    if (passPending) {
+      passPending = false;
+      if (canSend() && turn === role) {
+        const next = opposite(role);
+        if (send({type:'turn', next})) {
+          turn = next;
+          setStatus('相手の発言を待っています。');
+        }
+      }
     }
-    node.textContent = text;
-    transcript.scrollTop = transcript.scrollHeight;
+    refresh();
   }
-  function clearInterim() {
-    document.getElementById('interim')?.remove();
+  function startRecognition() {
+    if (!recognition || active || !shouldRun) return;
+    if (mode === 'pair' && (!connected || turn !== role)) { shouldRun = false; refresh(); return; }
+    try {
+      ignoreResults = false; active = true; recognition.start(); refresh();
+    } catch (_) {
+      active = false; shouldRun = false;
+      setStatus('音声認識を開始できませんでした。もう一度押してください。');
+      refresh();
+    }
   }
-
-  if (!SpeechRecognition) {
-    startButton.disabled = true;
-    setStatus('このブラウザは音声認識に対応していません。最新版のGoogle Chromeでお試しください。');
-  } else {
+  if (SpeechRecognition) {
     recognition = new SpeechRecognition();
     recognition.lang = 'ja-JP';
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.maxAlternatives = 1;
-
+    recognition.continuous = true; recognition.interimResults = true; recognition.maxAlternatives = 1;
     recognition.onstart = () => {
-      startButton.disabled = true;
-      stopButton.disabled = false;
-      setStatus('● 音声を聞き取っています。お話しください。', true);
+      active = true;
+      if (!shouldRun) { try { recognition.abort(); } catch (_) {} return; }
+      setStatus('● 音声を聞き取っています。', true); refresh();
     };
-    recognition.onresult = (event) => {
+    recognition.onresult = event => {
+      if (ignoreResults) return;
+      if (mode === 'pair' && (!connected || turn !== role)) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const text = event.results[i][0].transcript;
-        if (event.results[i].isFinal) addFinal(text);
-        else interim += text;
+        if (event.results[i].isFinal) finalize(text); else interim += text;
       }
-      if (interim) showInterim(interim);
-      else clearInterim();
+      showInterim(interim);
     };
-    recognition.onerror = (event) => {
-      const messages = {
-        'not-allowed': 'マイクの使用が許可されていません。ブラウザの設定でマイクを許可してください。',
-        'audio-capture': 'マイクが見つかりません。接続や設定を確認してください。',
-        'no-speech': '声を検出できませんでした。続けてお話しください。',
-        'network': '音声認識の通信で問題が起きました。ネット接続を確認してください。'
+    recognition.onerror = event => {
+      if (event.error === 'aborted') return;
+      if (event.error === 'no-speech') { setStatus('声を待っています。', true); return; }
+      const errors = {
+        'not-allowed':'マイクの利用が許可されていません。',
+        'service-not-allowed':'音声認識サービスが利用できません。',
+        'audio-capture':'マイクが見つかりません。',
+        'network':'音声認識の通信に失敗しました。再開してください。'
       };
-      setStatus(messages[event.error] || `音声認識エラー：${event.error}`);
+      shouldRun = false; setStatus(errors[event.error] || '音声認識エラー: ' + event.error);
+      refresh();
     };
     recognition.onend = () => {
-      clearInterim();
-      if (shouldRun) {
-        // 一時的に認識が終了した場合は再開を試みる
-        window.setTimeout(() => {
-          if (shouldRun) {
-            try { recognition.start(); } catch (_) {}
-          }
-        }, 250);
-      } else {
-        startButton.disabled = false;
-        stopButton.disabled = true;
-        setStatus('一時停止中です。再開するには「会話を開始」を押してください。');
-      }
+      active = false; clearInterim();
+      if (!ignoreResults && canSend() && turn === role) send({type:'interim', text:''});
+      if (shouldRun && (mode === 'single' || (connected && turn === role))) {
+        restartTimer = setTimeout(startRecognition, 350);
+      } else finishStop();
+      refresh();
     };
-  }
+  } else setStatus('このブラウザは音声認識に対応していません。Chromeでお試しください。');
 
-  startButton.addEventListener('click', () => {
-    if (!recognition) return;
-    shouldRun = true;
-    try { recognition.start(); }
-    catch (_) { setStatus('音声認識を準備しています。少し待ってからもう一度お試しください。'); }
-  });
-  stopButton.addEventListener('click', () => {
-    shouldRun = false;
-    recognition?.stop();
-  });
-  clearButton.addEventListener('click', () => {
-    transcript.innerHTML = '<div class="placeholder" id="placeholder">ここに会話が表示されます。<br>端末をお二人の間に置いてください。</div>';
-  });
-  fontSize.addEventListener('input', () => {
-    document.documentElement.style.setProperty('--font-size', `${fontSize.value}px`);
-    sizeValue.textContent = fontSize.value;
-  });
+  function loadPeer() {
+    if (window.Peer) return Promise.resolve();
+    if (peerScript) return peerScript;
+    peerScript = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js';
+      script.onload = () => window.Peer ? resolve() : reject(Error('PeerJS unavailable'));
+      script.onerror = () => { script.remove(); reject(Error('PeerJS unavailable')); };
+      document.head.append(script);
+    }).catch(error => { peerScript = null; throw error; });
+    return peerScript;
+  }
+  function randomCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    return Array.from(bytes, b => chars[b % chars.length]).join('');
+  }
+  const peerId = code => 'kaiwa-v3-' + code.toLowerCase();
+  function endRoom(message) {
+    generation++;
+    clearTimeout(waitingTimer);
+    const oldConn = conn, oldPeer = peer;
+    conn = null; peer = null; pending = false; connected = false; turn = null;
+    role = null; passPending = false;
+    stopRecognition(true);
+    if (oldConn) { try { oldConn.close(); } catch (_) {} }
+    if (oldPeer) { try { oldPeer.destroy(); } catch (_) {} }
+    $('roomCode').textContent = '';
+    setRoomStatus(message);
+    if (mode === 'pair') setStatus(message);
+    refresh();
+  }
+  function markConnected() {
+    clearTimeout(waitingTimer);
+    pending = false; connected = true; turn = 'host';
+    clearLog();
+    setRoomStatus('● 接続しました');
+    setStatus(turn === role ? '会話を開始してください。' : '相手の発言を待っています。');
+    refresh();
+  }
+  function attachConnection(c, g) {
+    if (g !== generation || conn) { c.close(); return; }
+    conn = c;
+    waitingTimer = setTimeout(() => {
+      if (g === generation && !connected) endRoom('接続できませんでした。同じWi-Fiで再試行してください。');
+    }, 25000);
+    c.on('open', () => {
+      if (g !== generation || conn !== c) return;
+      if (role === 'host') {
+        markConnected(); send({type:'init'});
+      }
+    });
+    c.on('data', msg => {
+      if (g !== generation || conn !== c || !msg || typeof msg !== 'object') return;
+      if (msg.type === 'init' && role === 'guest' && !connected) { markConnected(); return; }
+      if (!connected) return;
+      const remote = opposite(role);
+      if ((msg.type === 'final' || msg.type === 'interim') && turn === remote && typeof msg.text === 'string') {
+        const text = msg.text.slice(0, 12000);
+        if (msg.type === 'final') { clearInterim(); render(text, remote); }
+        else if (text) render(text, remote, true);
+        else clearInterim();
+      }
+      if (msg.type === 'turn' && turn === remote && msg.next === role) {
+        clearInterim(); turn = role; setStatus('あなたの番です。「会話を開始」を押してください。'); refresh();
+      }
+      if (msg.type === 'clear') clearLog();
+    });
+    c.on('close', () => { if (g === generation && conn === c) endRoom('接続が終了しました。'); });
+    c.on('error', () => { if (g === generation && conn === c) endRoom('通信エラーです。再接続してください。'); });
+  }
+  async function beginRoom(asHost) {
+    if (mode !== 'pair' || pending || connected) return;
+    const code = asHost ? randomCode() : $('joinCode').value.toUpperCase().replace(/[\s-]/g, '');
+    if (!/^[A-HJ-NP-Z2-9]{12}$/.test(code)) { setRoomStatus('12文字の接続コードを入力してください。'); return; }
+    const g = ++generation;
+    role = asHost ? 'host' : 'guest'; pending = true;
+    setRoomStatus('接続を準備しています…'); refresh();
+    waitingTimer = setTimeout(() => {
+      if (g === generation && !connected) endRoom('通信サービスに接続できませんでした。');
+    }, 20000);
+    try {
+      await loadPeer();
+      if (g !== generation) return;
+      const p = asHost ? new window.Peer(peerId(code), {secure:true}) : new window.Peer({secure:true});
+      peer = p;
+      p.on('open', () => {
+        if (g !== generation) return;
+        clearTimeout(waitingTimer);
+        if (asHost) {
+          $('roomCode').textContent = code;
+          setRoomStatus('奥様の参加を待っています。コードはお二人だけで共有してください。'); refresh();
+        } else {
+          setRoomStatus('相手のスマートフォンに接続しています…');
+          attachConnection(p.connect(peerId(code), {reliable:true, serialization:'json'}), g);
+        }
+      });
+      p.on('connection', c => {
+        if (g !== generation || !asHost || connected || conn) { c.close(); return; }
+        attachConnection(c, g);
+      });
+      p.on('error', () => { if (g === generation) endRoom('接続に失敗しました。コードや通信環境を確認して再試行してください。'); });
+      p.on('disconnected', () => { if (g === generation) endRoom('通信サービスとの接続が切れました。再接続してください。'); });
+    } catch (_) { if (g === generation) endRoom('接続機能を読み込めませんでした。ネット接続を確認してください。'); }
+  }
+  function changeMode(next) {
+    if (mode === next) return;
+    if (connected || pending) {
+      if (!window.confirm('現在の2台接続を終了しますか？')) return;
+    }
+    if (transcript.querySelector('.entry') && !window.confirm('モードを切り替えると現在の会話履歴が消えます。よろしいですか？')) return;
+    endRoom('片方でルームを作り、もう片方でコードを入力してください。');
+    mode = next; clearLog();
+    setStatus(next === 'single' ? '開始ボタンを押すと音声認識を始めます。' : 'まず2台を接続してください。');
+    refresh();
+  }
+  $('singleMode').onclick = () => changeMode('single');
+  $('pairMode').onclick = () => changeMode('pair');
+  $('createRoom').onclick = () => beginRoom(true);
+  $('joinRoom').onclick = () => beginRoom(false);
+  $('copyCode').onclick = async () => {
+    try { await navigator.clipboard.writeText($('roomCode').textContent); setRoomStatus('コードをコピーしました。奥様に共有してください。'); }
+    catch (_) { setRoomStatus('表示されているコードを入力してください。'); }
+  };
+  $('leaveRoom').onclick = () => endRoom('接続を終了しました。');
+  $('passTurn').onclick = () => {
+    if (!connected || turn !== role || passPending) return;
+    passPending = true; stopRecognition(); refresh();
+  };
+  $('start').onclick = () => { shouldRun = true; startRecognition(); };
+  $('stop').onclick = () => { stopRecognition(); setStatus('一時停止中です。'); };
+  $('clear').onclick = () => {
+    if (mode === 'pair' && !window.confirm('両方のスマートフォンの会話履歴を消去しますか？')) return;
+    clearLog(); if (canSend()) send({type:'clear'});
+  };
+  $('fontSize').oninput = () => {
+    document.documentElement.style.setProperty('--font-size', $('fontSize').value + 'px');
+    $('sizeValue').textContent = $('fontSize').value;
+  };
+  refresh();
 })();
 </script>
 </body>
