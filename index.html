@@ -54,6 +54,9 @@
   .room input { min-height: 40px; border: 1px solid #8798a9; border-radius: 7px; padding: 5px 8px; font-size: 16px; width: min(100%, 180px); color: var(--ink); }
   .room-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
   .room-row + .room-row { margin-top: 6px; }
+  .qr-area { text-align: center; margin: 5px auto 6px; }
+  #pairQR { display: block; width: min(228px, 100%); height: auto; aspect-ratio: 1; margin: 4px auto; background: white; image-rendering: pixelated; }
+  #qrHint { margin: 3px 0; font-size: 13px; color: #334155; }
   #roomCode { font-family: monospace; font-size: 19px; letter-spacing: .12em; }
   #roomStatus { margin: 4px 0; text-align: center; font-weight: 650; }
   #turnLabel { font-weight: 700; }
@@ -96,6 +99,10 @@
       </div>
     </div>
     <div id="roomWaiting" hidden>
+      <div class="qr-area">
+        <canvas id="pairQR" hidden aria-label="奥様の初回登録用QRコード" role="img"></canvas>
+        <p id="qrHint" role="status">QRコードを準備しています…</p>
+      </div>
       <div class="room-row"><strong>接続コード</strong> <span id="roomCode"></span> <button id="copyCode" type="button">コードをコピー</button><button id="shareInvite" type="button">招待リンクを共有</button></div>
     </div>
     <div id="savedOptions" class="room-row" hidden>
@@ -137,7 +144,7 @@
   let mode = 'single', role = null, turn = null, connected = false;
   let peer = null, conn = null, pending = false, waitingTimer = null, generation = 0;
   let recognition = null, shouldRun = false, active = false, passPending = false;
-  let restartTimer = null, peerScript = null, ignoreResults = false;
+  let restartTimer = null, peerScript = null, qrScript = null, ignoreResults = false;
   const placeholderText = 'ここに会話が表示されます。';
   const opposite = r => r === 'host' ? 'guest' : 'host';
   const PAIR_KEY = 'kaiwa-pair-v4';
@@ -319,6 +326,63 @@
     }).catch(error => { peerScript = null; throw error; });
     return peerScript;
   }
+  function invitationUrl(code) {
+    const url = new URL(location.href);
+    url.search = '';
+    url.hash = 'pair=' + code;
+    return url.href;
+  }
+  function loadQR() {
+    if (typeof window.qrcode === 'function') return Promise.resolve();
+    if (qrScript) return qrScript;
+    qrScript = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      let finished = false;
+      const timer = setTimeout(() => complete(false), 8000);
+      function complete(ok) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (ok) resolve();
+        else { script.remove(); reject(Error('QR library unavailable')); }
+      }
+      script.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+      script.onload = () => complete(typeof window.qrcode === 'function');
+      script.onerror = () => complete(false);
+      document.head.append(script);
+    }).catch(error => { qrScript = null; throw error; });
+    return qrScript;
+  }
+  function resetQR() {
+    $('pairQR').hidden = true;
+    const canvas = $('pairQR');
+    if (canvas.getContext) canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);
+    $('qrHint').textContent = 'QRコードを準備しています…';
+  }
+  async function displayQR(code, g) {
+    resetQR();
+    try {
+      await loadQR();
+      if (g !== generation || !pending || savedPair || $('roomCode').textContent !== code) return;
+      const qr = window.qrcode(0, 'M');
+      qr.addData(invitationUrl(code), 'Byte');
+      qr.make();
+      const n = qr.getModuleCount(), quiet = 4, scale = 8;
+      const canvas = $('pairQR');
+      canvas.width = canvas.height = (n + 2 * quiet) * scale;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw Error('Canvas unavailable');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#000';
+      for (let row=0; row<n; row++) for (let col=0; col<n; col++) {
+        if (qr.isDark(row,col)) ctx.fillRect((col+quiet)*scale,(row+quiet)*scale,scale,scale);
+      }
+      canvas.hidden = false;
+      $('qrHint').textContent = '奥様のスマートフォンのカメラで読み取り、表示されたリンクを開いてください。';
+    } catch (_) {
+      if (g === generation && pending && !savedPair) $('qrHint').textContent = 'QRコードを表示できません。下のコードまたは招待リンクをご利用ください。';
+    }
+  }
   function randomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     const bytes = crypto.getRandomValues(new Uint8Array(12));
@@ -335,7 +399,7 @@
     stopRecognition(true);
     if (oldConn) { try { oldConn.close(); } catch (_) {} }
     if (oldPeer) { try { oldPeer.destroy(); } catch (_) {} }
-    $('roomCode').textContent = '';
+    $('roomCode').textContent = ''; resetQR();
     if (retry && mode === 'pair' && savedPair && autoEnabled) {
       setRoomStatus('相手を待っています。自動で再接続します。');
       setStatus('接続待ち…');
@@ -419,6 +483,7 @@
         clearTimeout(waitingTimer);
         if (asHost) {
           $('roomCode').textContent = code;
+          if (!savedPair) displayQR(code, g);
           setRoomStatus(savedPair ? '奥様のスマートフォンを待っています。' : '奥様の参加を待っています。コードや招待リンクはお二人だけで共有してください。'); refresh();
         } else {
           setRoomStatus('相手のスマートフォンに接続しています…');
@@ -473,12 +538,11 @@
   $('shareInvite').onclick = async () => {
     const code = $('roomCode').textContent;
     if (!validCode(code)) return;
-    const url = new URL(location.href);
-    url.hash = 'pair=' + code;
+    const link = invitationUrl(code);
     try {
-      if (navigator.share) await navigator.share({title:'ふたりの会話サポート', text:'奥様用の初回登録リンクです。',url:url.href});
+      if (navigator.share) await navigator.share({title:'ふたりの会話サポート', text:'奥様用の初回登録リンクです。',url:link});
       else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(url.href);
+        await navigator.clipboard.writeText(link);
         setRoomStatus('招待リンクをコピーしました。奥様だけに送ってください。');
       } else setRoomStatus('招待リンクの共有ができません。接続コードをお使いください。');
     } catch (e) {
